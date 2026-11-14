@@ -1,10 +1,12 @@
 # TigerMark
 
-跨平台桌面 Markdown 编辑器，本地优先、轻量干净。
+本地优先的 Markdown 编辑器。打开一个文件夹就能写笔记，文件直接留在自己的磁盘上。支持 macOS、Windows、Linux 和 Android。需要时可以同步到 OneDrive 或坚果云，同步默认关闭。
 
-支持 **macOS / Windows / Linux**，基于 Tauri 2 + React + CodeMirror 构建。
+官网：[pytiger.com](https://www.pytiger.com)
 
-> 仓库：[Gitee · pytiger/tigermark](https://gitee.com/pytiger/tigermark)
+仓库：[GitHub · guoweihome/tigermark](https://github.com/guoweihome/tigermark) · [Gitee · pytiger/tigermark](https://gitee.com/pytiger/tigermark)
+
+基于 Tauri 2、React 和 CodeMirror。
 
 ---
 
@@ -17,6 +19,7 @@
 - **编辑工具栏** — 一键插入 H1–H3（标题单独成行）、表格；选中或定位后格式化 JSON
 - **自动标题换行** — 在行内输入 `# ` / `## ` 等时，自动将标题推到独立一行
 - **全文搜索** — 在当前文件夹的全部笔记里查找，并跳到对应行
+- **同步** — 可选连接 OneDrive 或坚果云。默认关闭，开启后较新的文件覆盖较旧的，不会删除任何一边的笔记
 - **快捷键与菜单** — 打开、保存、视图切换等常用操作
 
 粘贴产生的 `assets` 目录会从侧边栏隐藏，避免附件干扰文档列表；图片仍正常预览。
@@ -45,7 +48,7 @@
 ### 安装依赖
 
 ```bash
-git clone https://gitee.com/pytiger/tigermark.git
+git clone https://github.com/guoweihome/tigermark.git
 cd tigermark
 npm install
 ```
