@@ -2,7 +2,7 @@ mod commands;
 #[cfg(desktop)]
 mod menu;
 mod jianguoyun;
-mod onedrive;
+mod googledrive;
 #[cfg(desktop)]
 mod updater;
 
@@ -71,11 +71,11 @@ pub fn run() {
             commands::window_close_deny,
             commands::window_hide,
             commands::app_quit,
-            onedrive::onedrive_status,
-            onedrive::onedrive_login,
-            onedrive::onedrive_logout,
-            onedrive::onedrive_set_enabled,
-            onedrive::onedrive_sync,
+            googledrive::googledrive_status,
+            googledrive::googledrive_login,
+            googledrive::googledrive_logout,
+            googledrive::googledrive_set_enabled,
+            googledrive::googledrive_sync,
             jianguoyun::jianguoyun_status,
             jianguoyun::jianguoyun_connect,
             jianguoyun::jianguoyun_logout,

@@ -20,13 +20,13 @@ export interface SavedImage {
 
 export type ViewMode = 'edit' | 'split' | 'preview'
 
-export interface OneDriveStatus {
+export interface GoogleDriveStatus {
   connected: boolean
   enabled: boolean
   account: string
 }
 
-export interface OneDriveSyncReport {
+export interface GoogleDriveSyncReport {
   account: string
   folder: string
   uploaded: number
@@ -82,14 +82,14 @@ export interface TigerMarkApi {
   hideWindow: () => void
   quit: () => void
   setNativeTheme: (theme: 'light' | 'dark' | 'system') => Promise<void>
-  oneDriveStatus: () => Promise<ApiResult<OneDriveStatus>>
-  oneDriveLogin: () => Promise<ApiResult<OneDriveStatus>>
-  oneDriveLogout: () => Promise<ApiResult<void>>
-  oneDriveSetEnabled: (enabled: boolean) => Promise<ApiResult<OneDriveStatus>>
-  oneDriveSync: (
+  googleDriveStatus: () => Promise<ApiResult<GoogleDriveStatus>>
+  googleDriveLogin: () => Promise<ApiResult<GoogleDriveStatus>>
+  googleDriveLogout: () => Promise<ApiResult<void>>
+  googleDriveSetEnabled: (enabled: boolean) => Promise<ApiResult<GoogleDriveStatus>>
+  googleDriveSync: (
     rootPath: string,
     skipPath?: string | null,
-  ) => Promise<ApiResult<OneDriveSyncReport>>
+  ) => Promise<ApiResult<GoogleDriveSyncReport>>
   nutstoreStatus: () => Promise<ApiResult<NutstoreStatus>>
   nutstoreConnect: (account: string, password: string) => Promise<ApiResult<NutstoreStatus>>
   nutstoreLogout: () => Promise<ApiResult<void>>

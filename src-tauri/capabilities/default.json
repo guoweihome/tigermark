@@ -19,7 +19,7 @@
       "allow": [
         { "url": "https://www.pytiger.com" },
         { "url": "https://www.pytiger.com/*" },
-        { "url": "https://login.microsoftonline.com/*" }
+        { "url": "https://accounts.google.com/*" }
       ]
     }
   ]

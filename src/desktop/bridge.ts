@@ -5,8 +5,8 @@ import type {
   FileEntry,
   NutstoreStatus,
   NutstoreSyncReport,
-  OneDriveStatus,
-  OneDriveSyncReport,
+  GoogleDriveStatus,
+  GoogleDriveSyncReport,
   SavedImage,
   TigerMarkApi,
 } from '../vite-env'
@@ -84,41 +84,41 @@ export function createTigerMarkApi(platform: string): TigerMarkApi {
       void invoke('app_quit')
     },
     setNativeTheme: (theme) => invoke('theme_set', { theme }),
-    oneDriveStatus: async () => {
+    googleDriveStatus: async () => {
       try {
-        const data = await invoke<OneDriveStatus>('onedrive_status')
+        const data = await invoke<GoogleDriveStatus>('googledrive_status')
         return { ok: true, data }
       } catch (err) {
         return { ok: false, error: invokeError(err) }
       }
     },
-    oneDriveLogin: async () => {
+    googleDriveLogin: async () => {
       try {
-        const data = await invoke<OneDriveStatus>('onedrive_login')
+        const data = await invoke<GoogleDriveStatus>('googledrive_login')
         return { ok: true, data }
       } catch (err) {
         return { ok: false, error: invokeError(err) }
       }
     },
-    oneDriveLogout: async () => {
+    googleDriveLogout: async () => {
       try {
-        await invoke('onedrive_logout')
+        await invoke('googledrive_logout')
         return { ok: true }
       } catch (err) {
         return { ok: false, error: invokeError(err) }
       }
     },
-    oneDriveSetEnabled: async (enabled) => {
+    googleDriveSetEnabled: async (enabled) => {
       try {
-        const data = await invoke<OneDriveStatus>('onedrive_set_enabled', { enabled })
+        const data = await invoke<GoogleDriveStatus>('googledrive_set_enabled', { enabled })
         return { ok: true, data }
       } catch (err) {
         return { ok: false, error: invokeError(err) }
       }
     },
-    oneDriveSync: async (rootPath, skipPath) => {
+    googleDriveSync: async (rootPath, skipPath) => {
       try {
-        const data = await invoke<OneDriveSyncReport>('onedrive_sync', {
+        const data = await invoke<GoogleDriveSyncReport>('googledrive_sync', {
           rootPath,
           skipPath: skipPath ?? null,
         })

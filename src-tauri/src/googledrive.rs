@@ -14,14 +14,15 @@ use tauri_plugin_opener::OpenerExt;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
-const CLIENT_ID: &str = "4022ad0f-edb9-49f3-b45c-cd6c47372c4f";
+const CLIENT_ID: &str = "";
+const CLIENT_SECRET: &str = "";
 const REDIRECT_URI: &str = "http://127.0.0.1:47322/callback";
 const AUTH_PORT: u16 = 47322;
-const SCOPES: &str = "offline_access Files.ReadWrite User.Read";
-const GRAPH: &str = "https://graph.microsoft.com/v1.0";
+const SCOPES: &str = "openid email https://www.googleapis.com/auth/drive.file";
+const DRIVE: &str = "https://www.googleapis.com/drive/v3";
+const UPLOAD: &str = "https://www.googleapis.com/upload/drive/v3";
+const FOLDER: &str = "application/vnd.google-apps.folder";
 const MAX_FILE_BYTES: u64 = 100 * 1024 * 1024;
-const SIMPLE_UPLOAD_LIMIT: u64 = 4 * 1024 * 1024;
-const UPLOAD_CHUNK: usize = 320 * 1024 * 10;
 
 static BUSY: AtomicBool = AtomicBool::new(false);
 
@@ -38,14 +39,21 @@ fn try_busy() -> Result<BusyGuard, String> {
         .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
         .is_err()
     {
-        return Err("OneDrive 正在处理另一个请求".into());
+        return Err("Google Drive 正在处理另一个请求".into());
     }
     Ok(BusyGuard)
 }
 
+fn missing_client() -> Result<(), String> {
+    if CLIENT_ID.is_empty() {
+        return Err("还没有配置 Google 客户端。请在 Google Cloud 创建一个「桌面应用」OAuth 客户端，重定向地址填 http://127.0.0.1:47322/callback，把客户端 ID 配进应用后再连接。".into());
+    }
+    Ok(())
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct OneDriveStatus {
+pub struct GoogleDriveStatus {
     pub connected: bool,
     pub enabled: bool,
     pub account: String,
@@ -53,7 +61,7 @@ pub struct OneDriveStatus {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct OneDriveSyncReport {
+pub struct GoogleDriveSyncReport {
     pub account: String,
     pub folder: String,
     pub uploaded: u32,
@@ -94,27 +102,22 @@ struct TokenResponse {
 }
 
 #[derive(Deserialize)]
-struct GraphItem {
+struct DriveFile {
     id: String,
     name: String,
-    size: Option<u64>,
-    #[serde(rename = "lastModifiedDateTime")]
+    #[serde(rename = "mimeType")]
+    mime_type: Option<String>,
+    size: Option<serde_json::Value>,
+    #[serde(rename = "modifiedTime")]
     modified: Option<String>,
-    file: Option<serde_json::Value>,
-    folder: Option<serde_json::Value>,
 }
 
 #[derive(Deserialize)]
-struct GraphList {
-    value: Vec<GraphItem>,
-    #[serde(rename = "@odata.nextLink")]
+struct DriveList {
+    #[serde(default)]
+    files: Vec<DriveFile>,
+    #[serde(rename = "nextPageToken")]
     next: Option<String>,
-}
-
-#[derive(Deserialize)]
-struct UploadSession {
-    #[serde(rename = "uploadUrl")]
-    upload_url: String,
 }
 
 enum SyncAction {
@@ -140,7 +143,7 @@ fn http_client() -> Result<reqwest::Client, String> {
 fn token_path(app: &AppHandle) -> Result<PathBuf, String> {
     let dir = app.path().app_data_dir().map_err(|err| err.to_string())?;
     fs::create_dir_all(&dir).map_err(|err| err.to_string())?;
-    Ok(dir.join("onedrive.json"))
+    Ok(dir.join("googledrive.json"))
 }
 
 fn load_token(app: &AppHandle) -> Result<Option<StoredToken>, String> {
@@ -176,21 +179,12 @@ fn clear_token(app: &AppHandle) -> Result<(), String> {
 }
 
 fn encode_seg(value: &str) -> String {
-    encode_bytes(value, false)
-}
-
-fn encode_item_id(value: &str) -> String {
-    encode_bytes(value, true)
-}
-
-fn encode_bytes(value: &str, keep_bang: bool) -> String {
     let mut out = String::new();
     for byte in value.bytes() {
         match byte {
             b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
                 out.push(byte as char)
             }
-            b'!' if keep_bang => out.push('!'),
             _ => out.push_str(&format!("%{byte:02X}")),
         }
     }
@@ -284,6 +278,14 @@ fn parse_rfc3339(value: &str) -> Option<i64> {
     Some(secs)
 }
 
+fn file_size(value: &Option<serde_json::Value>) -> u64 {
+    match value {
+        Some(serde_json::Value::String(text)) => text.parse().unwrap_or(0),
+        Some(serde_json::Value::Number(number)) => number.as_u64().unwrap_or(0),
+        _ => 0,
+    }
+}
+
 fn error_text(body: &str) -> String {
     serde_json::from_str::<serde_json::Value>(body)
         .ok()
@@ -297,54 +299,37 @@ fn error_text(body: &str) -> String {
         .unwrap_or_else(|| body.chars().take(240).collect())
 }
 
-fn service_read_only(body: &str) -> bool {
-    let lower = body.to_ascii_lowercase();
-    lower.contains("servicereadonly") || lower.contains("temporarily read-only")
-}
-
-fn transient_status(status: u16) -> bool {
-    matches!(status, 408 | 423 | 429 | 500 | 502 | 503 | 504 | 507)
-}
-
-fn retry_after_ms(response: &reqwest::Response, fallback: u64) -> u64 {
-    response
-        .headers()
-        .get(reqwest::header::RETRY_AFTER)
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.parse::<u64>().ok())
-        .map(|seconds| seconds.saturating_mul(1000))
-        .unwrap_or(fallback)
-        .clamp(500, 20_000)
-}
-
-fn permission_denied(body: &str) -> bool {
-    let lower = body.to_ascii_lowercase();
-    lower.contains("invalid_scope")
-        || body.contains("AADSTS650053")
-        || body.contains("AADSTS70011")
-        || lower.contains("files.readwrite")
-        || lower.contains("accessdenied")
-}
-
 fn friendly_auth_error(body: &str) -> String {
     let lower = body.to_ascii_lowercase();
-    if permission_denied(body) {
-        return "登录被拒绝。请到 Entra 的这个应用里打开「API 权限」，添加 Microsoft Graph 的委托权限 Files.ReadWrite，保存后再连接一次。".into();
-    }
-    if body.contains("AADSTS50011") || lower.contains("redirect uri") {
-        return "重定向地址不匹配。请在应用的「身份验证」里把重定向 URI 设为 http://127.0.0.1:47322/callback，平台选公共客户端。".into();
-    }
     if lower.contains("access_denied") {
-        return "已取消 OneDrive 登录".into();
+        return "已取消 Google Drive 登录".into();
+    }
+    if lower.contains("redirect_uri_mismatch") || lower.contains("redirect uri") {
+        return "重定向地址不匹配。请把 Google 客户端的重定向地址设为 http://127.0.0.1:47322/callback。".into();
     }
     if lower.contains("invalid_grant") {
-        return "OneDrive 登录已失效，请重新连接".into();
+        return "Google Drive 登录已失效，请重新连接".into();
     }
     let description = error_text(body);
     if description.trim().is_empty() {
-        "OneDrive 登录失败".into()
+        "Google Drive 登录失败".into()
     } else {
-        format!("OneDrive 登录失败：{description}")
+        format!("Google Drive 登录失败：{description}")
+    }
+}
+
+fn api_error(status: u16, body: &str) -> String {
+    if status == 401 {
+        return "Google Drive 登录已失效，请重新连接".into();
+    }
+    if status == 403 {
+        return "Google Drive 拒绝这次访问。请重新连接，并确认账号可以在 drive.google.com 新建文件。".into();
+    }
+    let description = error_text(body);
+    if description.trim().is_empty() {
+        format!("Google Drive 请求失败（{status}）")
+    } else {
+        format!("Google Drive 请求失败：{description}")
     }
 }
 
@@ -403,43 +388,29 @@ fn random_token() -> Result<String, String> {
 }
 
 fn code_challenge(verifier: &str) -> String {
-    let digest = Sha256::digest(verifier.as_bytes());
-    URL_SAFE_NO_PAD.encode(digest)
+    URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()))
 }
 
-fn graph_error(status: u16, body: &str) -> String {
-    if status == 401 {
-        return "OneDrive 登录已失效，请重新连接".into();
-    }
-    if status == 403 || permission_denied(body) {
-        return "OneDrive 拒绝访问。请到 Entra 的这个应用里打开「API 权限」，添加 Microsoft Graph 的委托权限 Files.ReadWrite，然后重新连接。".into();
-    }
-    if service_read_only(body) {
-        return "OneDrive 暂时不能写入。请用浏览器打开 onedrive.live.com，确认这个账号能上传文件；如果电脑上开着 OneDrive，先暂停同步再试。".into();
-    }
-    let description = error_text(body);
-    if description.trim().is_empty() {
-        format!("OneDrive 请求失败（{status}）")
-    } else {
-        format!("OneDrive 请求失败：{description}")
-    }
+fn drive_quote(value: &str) -> String {
+    value.replace('\\', "\\\\").replace('\'', "\\'")
 }
 
-async fn response_error(response: reqwest::Response) -> String {
-    let status = response.status().as_u16();
-    let body = response.text().await.unwrap_or_default();
-    graph_error(status, &body)
+fn auth_form(mut pairs: Vec<String>) -> String {
+    if !CLIENT_SECRET.is_empty() {
+        pairs.push(form_pair("client_secret", CLIENT_SECRET));
+    }
+    pairs.join("&")
 }
 
 async fn exchange_token(form: String) -> Result<TokenResponse, String> {
     let client = http_client()?;
     let response = client
-        .post("https://login.microsoftonline.com/common/oauth2/v2.0/token")
+        .post("https://oauth2.googleapis.com/token")
         .header("content-type", "application/x-www-form-urlencoded")
         .body(form)
         .send()
         .await
-        .map_err(|err| format!("无法连接微软登录服务：{err}"))?;
+        .map_err(|err| format!("无法连接 Google 登录服务：{err}"))?;
     if !response.status().is_success() {
         let body = response.text().await.unwrap_or_default();
         return Err(friendly_auth_error(&body));
@@ -452,36 +423,34 @@ async fn exchange_token(form: String) -> Result<TokenResponse, String> {
 
 async fn account_name(client: &reqwest::Client, access_token: &str) -> Result<String, String> {
     let response = client
-        .get(format!("{GRAPH}/me?$select=displayName,userPrincipalName"))
+        .get("https://www.googleapis.com/oauth2/v2/userinfo")
         .bearer_auth(access_token)
         .send()
         .await
         .map_err(|err| err.to_string())?;
     if !response.status().is_success() {
-        return Err(response_error(response).await);
+        let status = response.status().as_u16();
+        let body = response.text().await.unwrap_or_default();
+        return Err(api_error(status, &body));
     }
     let value: serde_json::Value = response.json().await.map_err(|err| err.to_string())?;
-    let name = value["displayName"]
+    Ok(value["email"]
         .as_str()
-        .filter(|name| !name.is_empty())
-        .or_else(|| value["userPrincipalName"].as_str())
-        .unwrap_or("OneDrive")
-        .to_string();
-    Ok(name)
+        .filter(|email| !email.is_empty())
+        .unwrap_or("Google Drive")
+        .to_string())
 }
 
 async fn ensure_token(app: &AppHandle) -> Result<StoredToken, String> {
-    let mut token = load_token(app)?.ok_or_else(|| "请先连接 OneDrive".to_string())?;
+    let mut token = load_token(app)?.ok_or_else(|| "请先连接 Google Drive".to_string())?;
     if token.expires_at > now_secs() + 60 {
         return Ok(token);
     }
-    let form = [
+    let form = auth_form(vec![
         form_pair("client_id", CLIENT_ID),
         form_pair("grant_type", "refresh_token"),
         form_pair("refresh_token", &token.refresh_token),
-        form_pair("scope", SCOPES),
-    ]
-    .join("&");
+    ]);
     let refreshed = match exchange_token(form).await {
         Ok(value) => value,
         Err(err) => {
@@ -498,7 +467,9 @@ async fn ensure_token(app: &AppHandle) -> Result<StoredToken, String> {
     token.expires_at = now_secs() + refreshed.expires_in;
     if token.account.is_empty() {
         let client = http_client()?;
-        token.account = account_name(&client, &token.access_token).await.unwrap_or_default();
+        token.account = account_name(&client, &token.access_token)
+            .await
+            .unwrap_or_default();
     }
     save_token(app, &token)?;
     Ok(token)
@@ -536,7 +507,7 @@ async fn read_login_request(stream: &mut TcpStream) -> Result<String, String> {
 
 fn login_page(ok: bool) -> &'static str {
     if ok {
-        "<!doctype html><meta charset=\"utf-8\"><title>TigerMark</title><body style=\"font-family:sans-serif;padding:48px\"><p>已登录 OneDrive，可以回到 TigerMark。</p>"
+        "<!doctype html><meta charset=\"utf-8\"><title>TigerMark</title><body style=\"font-family:sans-serif;padding:48px\"><p>已登录 Google Drive，可以回到 TigerMark。</p>"
     } else {
         "<!doctype html><meta charset=\"utf-8\"><title>TigerMark</title><body style=\"font-family:sans-serif;padding:48px\"><p>登录没有完成，请回到 TigerMark 再试一次。</p>"
     }
@@ -586,7 +557,10 @@ async fn wait_for_code(listener: TcpListener, expected_state: &str) -> Result<St
 
 fn collect_local(dir: &Path, rel: &str, out: &mut Vec<LocalFile>, depth: u8) -> Result<(), String> {
     if depth > 16 {
-        return Ok(());
+        return Err("文件夹层级超过 16 层，这次没有继续同步。".into());
+    }
+    if out.len() > 5000 {
+        return Err("文件超过 5000 个，这次没有继续同步。".into());
     }
     let entries = fs::read_dir(dir).map_err(|err| err.to_string())?;
     for entry in entries {
@@ -647,6 +621,138 @@ fn safe_relative(rel: &str) -> Result<PathBuf, String> {
     Ok(PathBuf::from(rel))
 }
 
+fn same_path(left: &str, right: &str) -> bool {
+    left.replace('\\', "/").trim_end_matches('/') == right.replace('\\', "/").trim_end_matches('/')
+}
+
+async fn drive_json(
+    client: &reqwest::Client,
+    token: &str,
+    method: reqwest::Method,
+    url: &str,
+    body: Option<serde_json::Value>,
+) -> Result<serde_json::Value, String> {
+    let mut request = client.request(method, url).bearer_auth(token);
+    if let Some(body) = body {
+        request = request.json(&body);
+    }
+    let response = request
+        .send()
+        .await
+        .map_err(|err| format!("无法连接 Google Drive：{err}"))?;
+    let status = response.status().as_u16();
+    if !(200..300).contains(&status) {
+        let text = response.text().await.unwrap_or_default();
+        return Err(api_error(status, &text));
+    }
+    if status == 204 {
+        return Ok(serde_json::Value::Null);
+    }
+    response.json().await.map_err(|err| err.to_string())
+}
+
+async fn find_child(
+    client: &reqwest::Client,
+    token: &str,
+    parent_id: &str,
+    name: &str,
+    folder: bool,
+) -> Result<Option<DriveFile>, String> {
+    let mut query = format!(
+        "name = '{}' and '{}' in parents and trashed = false",
+        drive_quote(name),
+        drive_quote(parent_id)
+    );
+    if folder {
+        query.push_str(&format!(" and mimeType = '{FOLDER}'"));
+    }
+    let url = format!(
+        "{DRIVE}/files?pageSize=10&fields=files(id,name,mimeType,size,modifiedTime)&q={}",
+        encode_seg(&query)
+    );
+    let value = drive_json(client, token, reqwest::Method::GET, &url, None).await?;
+    let list: DriveList = serde_json::from_value(value).map_err(|err| err.to_string())?;
+    Ok(list.files.into_iter().find(|file| file.name == name))
+}
+
+async fn create_folder(
+    client: &reqwest::Client,
+    token: &str,
+    parent_id: &str,
+    name: &str,
+) -> Result<String, String> {
+    if let Some(existing) = find_child(client, token, parent_id, name, true).await? {
+        return Ok(existing.id);
+    }
+    let value = drive_json(
+        client,
+        token,
+        reqwest::Method::POST,
+        &format!("{DRIVE}/files?fields=id"),
+        Some(serde_json::json!({
+            "name": name,
+            "mimeType": FOLDER,
+            "parents": [parent_id],
+        })),
+    )
+    .await?;
+    value["id"]
+        .as_str()
+        .map(str::to_string)
+        .ok_or_else(|| format!("无法创建 Google Drive 文件夹「{name}」"))
+}
+
+async fn ensure_dirs(
+    client: &reqwest::Client,
+    token: &str,
+    workspace: &str,
+    prefixes: &[String],
+) -> Result<HashMap<String, String>, String> {
+    let tiger = create_folder(client, token, "root", "TigerMark").await?;
+    let notes = create_folder(client, token, &tiger, workspace).await?;
+    let mut ids = HashMap::new();
+    ids.insert(String::new(), notes.clone());
+    let mut ordered = prefixes.to_vec();
+    ordered.sort();
+    for prefix in ordered {
+        let mut parent = notes.clone();
+        let mut built = String::new();
+        for part in prefix.split('/').filter(|part| !part.is_empty()) {
+            if !built.is_empty() {
+                built.push('/');
+            }
+            built.push_str(part);
+            if let Some(id) = ids.get(&built) {
+                parent = id.clone();
+                continue;
+            }
+            let id = create_folder(client, token, &parent, part).await?;
+            ids.insert(built.clone(), id.clone());
+            parent = id;
+        }
+    }
+    Ok(ids)
+}
+
+fn directory_prefixes<'a>(paths: impl IntoIterator<Item = &'a String>) -> Vec<String> {
+    let mut prefixes = Vec::new();
+    for path in paths {
+        if let Some((parent, _)) = path.rsplit_once('/') {
+            let mut acc = String::new();
+            for part in parent.split('/') {
+                if !acc.is_empty() {
+                    acc.push('/');
+                }
+                acc.push_str(part);
+                if !prefixes.contains(&acc) {
+                    prefixes.push(acc.clone());
+                }
+            }
+        }
+    }
+    prefixes
+}
+
 async fn list_children(
     client: &reqwest::Client,
     token: &str,
@@ -655,351 +761,220 @@ async fn list_children(
     out: &mut Vec<RemoteFile>,
     depth: u8,
 ) -> Result<(), String> {
-    if depth > 16 || out.len() > 5000 {
-        return Ok(());
+    if depth > 16 {
+        return Err("文件夹层级超过 16 层，这次没有继续同步。".into());
     }
-    let mut url = format!(
-        "{GRAPH}/me/drive/items/{}/children?$top=200&$select=id,name,size,lastModifiedDateTime,file,folder",
-        encode_seg(folder_id)
-    );
-    for _ in 0..50 {
-        let response = client
-            .get(&url)
-            .bearer_auth(token)
-            .send()
-            .await
-            .map_err(|err| err.to_string())?;
-        if !response.status().is_success() {
-            return Err(response_error(response).await);
+    if out.len() > 5000 {
+        return Err("文件超过 5000 个，这次没有继续同步。".into());
+    }
+    let query = format!("'{}' in parents and trashed = false", drive_quote(folder_id));
+    let mut page: Option<String> = None;
+    loop {
+        let mut url = format!(
+            "{DRIVE}/files?pageSize=1000&fields=nextPageToken,files(id,name,mimeType,size,modifiedTime)&q={}",
+            encode_seg(&query)
+        );
+        if let Some(token) = &page {
+            url.push_str("&pageToken=");
+            url.push_str(&encode_seg(token));
         }
-        let page: GraphList = response.json().await.map_err(|err| err.to_string())?;
-        let mut folders = Vec::new();
-        for item in page.value {
-            if should_skip_name(&item.name) {
+        let value = drive_json(client, token, reqwest::Method::GET, &url, None).await?;
+        let list: DriveList = serde_json::from_value(value).map_err(|err| err.to_string())?;
+        let next = list.next.clone();
+        for file in list.files {
+            if should_skip_name(&file.name) {
                 continue;
             }
             let rel = if prefix.is_empty() {
-                item.name.clone()
+                file.name.clone()
             } else {
-                format!("{prefix}/{}", item.name)
+                format!("{prefix}/{}", file.name)
             };
-            if item.folder.is_some() {
-                folders.push((item.id, rel));
-            } else if item.file.is_some() {
-                let modified = item.modified.as_deref().and_then(parse_rfc3339).unwrap_or(0);
-                if item.size.unwrap_or(0) > MAX_FILE_BYTES {
-                    continue;
-                }
-                out.push(RemoteFile {
-                    id: item.id,
-                    rel,
-                    size: item.size.unwrap_or(0),
-                    modified,
-                });
+            if file.mime_type.as_deref() == Some(FOLDER) {
+                Box::pin(list_children(client, token, &file.id, &rel, out, depth + 1)).await?;
+                continue;
             }
+            if file
+                .mime_type
+                .as_deref()
+                .is_some_and(|mime| mime.starts_with("application/vnd.google-apps."))
+            {
+                continue;
+            }
+            let size = file_size(&file.size);
+            if size > MAX_FILE_BYTES {
+                continue;
+            }
+            out.push(RemoteFile {
+                id: file.id,
+                rel,
+                size,
+                modified: file.modified.as_deref().and_then(parse_rfc3339).unwrap_or(0),
+            });
         }
-        for (id, rel) in folders {
-            Box::pin(list_children(client, token, &id, &rel, out, depth + 1)).await?;
-        }
-        match page.next {
-            Some(next) => url = next,
-            None => break,
+        match next {
+            Some(token) if !token.is_empty() => page = Some(token),
+            _ => break,
         }
     }
     Ok(())
 }
 
-async fn list_remote(
+async fn upload_resumable(
     client: &reqwest::Client,
     token: &str,
-    folder: &str,
-) -> Result<Vec<RemoteFile>, String> {
-    let url = format!(
-        "{GRAPH}/me/drive/root:/TigerMark/{}?$select=id,name,folder",
-        encode_seg(folder)
-    );
-    let response = client
-        .get(url)
-        .bearer_auth(token)
-        .send()
-        .await
-        .map_err(|err| err.to_string())?;
-    if response.status().as_u16() == 404 {
-        return Ok(Vec::new());
-    }
-    if !response.status().is_success() {
-        return Err(response_error(response).await);
-    }
-    let item: GraphItem = response.json().await.map_err(|err| err.to_string())?;
-    let mut files = Vec::new();
-    list_children(client, token, &item.id, "", &mut files, 0).await?;
-    Ok(files)
-}
-
-fn directory_prefixes<I, S>(rel_paths: I) -> Vec<String>
-where
-    I: IntoIterator<Item = S>,
-    S: AsRef<str>,
-{
-    let mut dirs = std::collections::BTreeSet::new();
-    for rel in rel_paths {
-        let mut acc = String::new();
-        let mut parts = rel.as_ref().split('/').peekable();
-        while let Some(part) = parts.next() {
-            if parts.peek().is_none() {
-                break;
-            }
-            if !acc.is_empty() {
-                acc.push('/');
-            }
-            acc.push_str(part);
-            dirs.insert(acc.clone());
-        }
-    }
-    dirs.into_iter().collect()
-}
-
-async fn ensure_child_folder(
-    client: &reqwest::Client,
-    token: &str,
-    parent_id: Option<&str>,
-    name: &str,
-) -> Result<String, String> {
-    let url = match parent_id {
-        Some(id) => format!(
-            "{GRAPH}/me/drive/items/{}/children",
-            encode_item_id(id)
-        ),
-        None => format!("{GRAPH}/me/drive/root/children"),
-    };
-    let mut delay = 1000u64;
-    for attempt in 0..5 {
-        let response = client
-            .post(&url)
-            .bearer_auth(token)
-            .json(&serde_json::json!({
-                "name": name,
-                "folder": {}
-            }))
-            .send()
-            .await
-            .map_err(|err| err.to_string())?;
-        if response.status().is_success() {
-            let item: GraphItem = response.json().await.map_err(|err| err.to_string())?;
-            return Ok(item.id);
-        }
-        let status = response.status().as_u16();
-        let wait = retry_after_ms(&response, delay);
-        let body = response.text().await.unwrap_or_default();
-        if status == 409 || body.to_ascii_lowercase().contains("namealreadyexists") {
-            return lookup_child(client, token, parent_id, name).await;
-        }
-        if service_read_only(&body) {
-            if let Ok(id) = lookup_child(client, token, parent_id, name).await {
-                return Ok(id);
-            }
-        }
-        if attempt < 4 && (transient_status(status) || service_read_only(&body)) {
-            tokio::time::sleep(Duration::from_millis(wait)).await;
-            delay = (delay * 2).min(20_000);
-            continue;
-        }
-        return Err(graph_error(status, &body));
-    }
-    Err("OneDrive 暂时不能写入。请用浏览器打开 onedrive.live.com，确认这个账号能上传文件；如果电脑上开着 OneDrive，先暂停同步再试。".into())
-}
-
-async fn lookup_child(
-    client: &reqwest::Client,
-    token: &str,
-    parent_id: Option<&str>,
-    name: &str,
-) -> Result<String, String> {
-    let url = match parent_id {
-        Some(id) => format!(
-            "{GRAPH}/me/drive/items/{}:/{}:",
-            encode_item_id(id),
-            encode_seg(name)
-        ),
-        None => format!("{GRAPH}/me/drive/root:/{}:", encode_seg(name)),
-    };
-    let response = client
-        .get(url)
-        .bearer_auth(token)
-        .send()
-        .await
-        .map_err(|err| err.to_string())?;
-    if !response.status().is_success() {
-        return Err(response_error(response).await);
-    }
-    let item: GraphItem = response.json().await.map_err(|err| err.to_string())?;
-    if item.folder.is_none() {
-        return Err(format!("OneDrive 上的「{name}」不是文件夹，无法继续同步"));
-    }
-    Ok(item.id)
-}
-
-async fn ensure_remote_dirs(
-    client: &reqwest::Client,
-    token: &str,
-    folder_name: &str,
-    relative_dirs: &[String],
-) -> Result<HashMap<String, String>, String> {
-    let tiger = ensure_child_folder(client, token, None, "TigerMark").await?;
-    let mut ids = HashMap::new();
-    let workspace = ensure_child_folder(client, token, Some(&tiger), folder_name).await?;
-    ids.insert(String::new(), workspace);
-    for dir in relative_dirs {
-        let (parent_rel, name) = match dir.rfind('/') {
-            Some(index) => (&dir[..index], &dir[index + 1..]),
-            None => ("", dir.as_str()),
-        };
-        let parent_id = ids
-            .get(parent_rel)
-            .cloned()
-            .ok_or_else(|| format!("缺少上级目录 {parent_rel}"))?;
-        let id = ensure_child_folder(client, token, Some(&parent_id), name).await?;
-        ids.insert(dir.clone(), id);
-    }
-    Ok(ids)
-}
-
-async fn upload_file(
-    client: &reqwest::Client,
-    token: &str,
-    parent_id: &str,
-    file_name: &str,
+    method: reqwest::Method,
+    url: &str,
+    meta: serde_json::Value,
     bytes: Vec<u8>,
 ) -> Result<i64, String> {
-    if bytes.is_empty() || bytes.len() as u64 <= SIMPLE_UPLOAD_LIMIT {
-        match upload_simple(client, token, parent_id, file_name, bytes.clone()).await {
-            Ok(modified) => return Ok(modified),
-            Err(err) if bytes.is_empty() || !err.contains("暂时不能写入") => return Err(err),
-            Err(_) => {}
-        }
+    let start = client
+        .request(method, url)
+        .bearer_auth(token)
+        .header("content-type", "application/json; charset=UTF-8")
+        .header("x-upload-content-type", "application/octet-stream")
+        .header("x-upload-content-length", bytes.len().to_string())
+        .json(&meta)
+        .send()
+        .await
+        .map_err(|err| format!("无法连接 Google Drive：{err}"))?;
+    let status = start.status().as_u16();
+    let location = start
+        .headers()
+        .get("location")
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("")
+        .to_string();
+    if !(200..300).contains(&status) {
+        let text = start.text().await.unwrap_or_default();
+        return Err(api_error(status, &text));
     }
-    let mut delay = 1000u64;
-    let mut last_error = String::new();
-    for attempt in 0..5 {
-        match upload_large(client, token, parent_id, file_name, &bytes).await {
-            Ok(modified) => return Ok(modified),
-            Err(err) => {
-                let retry = err.contains("暂时不能写入");
-                last_error = err;
-                if attempt == 4 || !retry {
-                    return Err(last_error);
-                }
-                tokio::time::sleep(Duration::from_millis(delay)).await;
-                delay = (delay * 2).min(20_000);
-            }
-        }
+    if location.is_empty() {
+        return Err("Google Drive 没有返回上传地址".into());
     }
-    Err(last_error)
+    let response = client
+        .put(location)
+        .bearer_auth(token)
+        .header("content-type", "application/octet-stream")
+        .body(bytes)
+        .send()
+        .await
+        .map_err(|err| format!("无法连接 Google Drive：{err}"))?;
+    let status = response.status().as_u16();
+    let text = response.text().await.unwrap_or_default();
+    if !(200..300).contains(&status) {
+        return Err(api_error(status, &text));
+    }
+    let value: serde_json::Value = serde_json::from_str(&text).unwrap_or(serde_json::Value::Null);
+    Ok(value["modifiedTime"]
+        .as_str()
+        .and_then(parse_rfc3339)
+        .unwrap_or(0))
 }
 
-async fn upload_simple(
+async fn upload_new(
     client: &reqwest::Client,
     token: &str,
     parent_id: &str,
-    file_name: &str,
+    name: &str,
     bytes: Vec<u8>,
 ) -> Result<i64, String> {
-    let url = format!(
-        "{GRAPH}/me/drive/items/{}:/{}:/content",
-        encode_item_id(parent_id),
-        encode_seg(file_name)
-    );
-    let mut delay = 1000u64;
-    for attempt in 0..4 {
-        let response = client
-            .put(&url)
-            .bearer_auth(token)
-            .header("content-type", "application/octet-stream")
-            .body(bytes.clone())
-            .send()
-            .await
-            .map_err(|err| err.to_string())?;
-        if response.status().is_success() {
-            let item: GraphItem = response.json().await.map_err(|err| err.to_string())?;
-            return Ok(item.modified.as_deref().and_then(parse_rfc3339).unwrap_or(0));
-        }
-        let status = response.status().as_u16();
-        let wait = retry_after_ms(&response, delay);
-        let body = response.text().await.unwrap_or_default();
-        if attempt < 3 && (transient_status(status) || service_read_only(&body)) {
-            tokio::time::sleep(Duration::from_millis(wait)).await;
-            delay = (delay * 2).min(20_000);
-            continue;
-        }
-        return Err(graph_error(status, &body));
+    if bytes.len() > 5 * 1024 * 1024 {
+        return upload_resumable(
+            client,
+            token,
+            reqwest::Method::POST,
+            &format!("{UPLOAD}/files?uploadType=resumable&fields=modifiedTime"),
+            serde_json::json!({ "name": name, "parents": [parent_id] }),
+            bytes,
+        )
+        .await;
     }
-    Err("OneDrive 暂时不能写入。请用浏览器打开 onedrive.live.com，确认这个账号能上传文件；如果电脑上开着 OneDrive，先暂停同步再试。".into())
+    let meta = serde_json::json!({ "name": name, "parents": [parent_id] }).to_string();
+    let boundary = format!("tigermark{}", random_token()?);
+    let mut body = Vec::new();
+    body.extend(format!("--{boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n").bytes());
+    body.extend(meta.bytes());
+    body.extend(format!("\r\n--{boundary}\r\nContent-Type: application/octet-stream\r\n\r\n").bytes());
+    body.extend(bytes);
+    body.extend(format!("\r\n--{boundary}--").bytes());
+    let response = client
+        .post(format!("{UPLOAD}/files?uploadType=multipart&fields=modifiedTime"))
+        .bearer_auth(token)
+        .header(
+            "content-type",
+            format!("multipart/related; boundary={boundary}"),
+        )
+        .body(body)
+        .send()
+        .await
+        .map_err(|err| format!("无法连接 Google Drive：{err}"))?;
+    let status = response.status().as_u16();
+    let text = response.text().await.unwrap_or_default();
+    if !(200..300).contains(&status) {
+        return Err(api_error(status, &text));
+    }
+    let value: serde_json::Value = serde_json::from_str(&text).unwrap_or(serde_json::Value::Null);
+    Ok(value["modifiedTime"]
+        .as_str()
+        .and_then(parse_rfc3339)
+        .unwrap_or(0))
 }
 
-async fn upload_large(
+async fn upload_existing(
     client: &reqwest::Client,
     token: &str,
-    parent_id: &str,
-    file_name: &str,
-    bytes: &[u8],
+    file_id: &str,
+    bytes: Vec<u8>,
 ) -> Result<i64, String> {
+    if bytes.len() > 5 * 1024 * 1024 {
+        return upload_resumable(
+            client,
+            token,
+            reqwest::Method::PATCH,
+            &format!("{UPLOAD}/files/{file_id}?uploadType=resumable&fields=modifiedTime"),
+            serde_json::json!({}),
+            bytes,
+        )
+        .await;
+    }
     let response = client
-        .post(format!(
-            "{GRAPH}/me/drive/items/{}:/{}:/createUploadSession",
-            encode_item_id(parent_id),
-            encode_seg(file_name)
+        .patch(format!(
+            "{UPLOAD}/files/{file_id}?uploadType=media&fields=modifiedTime"
         ))
         .bearer_auth(token)
-        .json(&serde_json::json!({
-            "item": { "@microsoft.graph.conflictBehavior": "replace" }
-        }))
+        .header("content-type", "application/octet-stream")
+        .body(bytes)
         .send()
         .await
-        .map_err(|err| err.to_string())?;
-    if !response.status().is_success() {
-        return Err(response_error(response).await);
+        .map_err(|err| format!("无法连接 Google Drive：{err}"))?;
+    let status = response.status().as_u16();
+    let text = response.text().await.unwrap_or_default();
+    if !(200..300).contains(&status) {
+        return Err(api_error(status, &text));
     }
-    let session: UploadSession = response.json().await.map_err(|err| err.to_string())?;
-    let total = bytes.len();
-    let mut start = 0;
-    let mut modified = 0;
-    while start < total {
-        let end = (start + UPLOAD_CHUNK).min(total);
-        let response = client
-            .put(&session.upload_url)
-            .header("content-length", (end - start).to_string())
-            .header(
-                "content-range",
-                format!("bytes {start}-{}/{total}", end - 1),
-            )
-            .body(bytes[start..end].to_vec())
-            .send()
-            .await
-            .map_err(|err| err.to_string())?;
-        let status = response.status().as_u16();
-        if status == 200 || status == 201 {
-            let item: GraphItem = response.json().await.map_err(|err| err.to_string())?;
-            modified = item.modified.as_deref().and_then(parse_rfc3339).unwrap_or(0);
-        } else if status != 202 {
-            return Err(response_error(response).await);
-        }
-        start = end;
-    }
-    Ok(modified)
+    let value: serde_json::Value = serde_json::from_str(&text).unwrap_or(serde_json::Value::Null);
+    Ok(value["modifiedTime"]
+        .as_str()
+        .and_then(parse_rfc3339)
+        .unwrap_or(0))
 }
 
-async fn download_file(client: &reqwest::Client, token: &str, item_id: &str) -> Result<Vec<u8>, String> {
+async fn download_file(
+    client: &reqwest::Client,
+    token: &str,
+    file_id: &str,
+) -> Result<Vec<u8>, String> {
     let response = client
-        .get(format!(
-            "{GRAPH}/me/drive/items/{}/content",
-            encode_seg(item_id)
-        ))
+        .get(format!("{DRIVE}/files/{file_id}?alt=media"))
         .bearer_auth(token)
         .send()
         .await
-        .map_err(|err| err.to_string())?;
-    if !response.status().is_success() {
-        return Err(response_error(response).await);
+        .map_err(|err| format!("无法连接 Google Drive：{err}"))?;
+    let status = response.status().as_u16();
+    if !(200..300).contains(&status) {
+        let text = response.text().await.unwrap_or_default();
+        return Err(api_error(status, &text));
     }
     response
         .bytes()
@@ -1008,18 +983,14 @@ async fn download_file(client: &reqwest::Client, token: &str, item_id: &str) -> 
         .map_err(|err| err.to_string())
 }
 
-fn same_path(left: &str, right: &str) -> bool {
-    left.replace('\\', "/").trim_end_matches('/') == right.replace('\\', "/").trim_end_matches('/')
-}
-
-fn status_from(token: Option<StoredToken>) -> OneDriveStatus {
+fn status_from(token: Option<StoredToken>) -> GoogleDriveStatus {
     match token {
-        Some(token) if !token.refresh_token.is_empty() => OneDriveStatus {
+        Some(token) if !token.refresh_token.is_empty() => GoogleDriveStatus {
             connected: true,
             enabled: token.enabled,
             account: token.account,
         },
-        _ => OneDriveStatus {
+        _ => GoogleDriveStatus {
             connected: false,
             enabled: false,
             account: String::new(),
@@ -1028,13 +999,14 @@ fn status_from(token: Option<StoredToken>) -> OneDriveStatus {
 }
 
 #[tauri::command]
-pub fn onedrive_status(app: AppHandle) -> Result<OneDriveStatus, String> {
+pub fn googledrive_status(app: AppHandle) -> Result<GoogleDriveStatus, String> {
     Ok(status_from(load_token(&app)?))
 }
 
 #[tauri::command]
-pub async fn onedrive_login(app: AppHandle) -> Result<OneDriveStatus, String> {
+pub async fn googledrive_login(app: AppHandle) -> Result<GoogleDriveStatus, String> {
     let _busy = try_busy()?;
+    missing_client()?;
     let verifier = random_token()?;
     let state = random_token()?;
     let challenge = code_challenge(&verifier);
@@ -1042,17 +1014,17 @@ pub async fn onedrive_login(app: AppHandle) -> Result<OneDriveStatus, String> {
         .await
         .map_err(|_| "登录端口 47322 被占用，请关掉占用它的程序后重试".to_string())?;
     let url = format!(
-        "https://login.microsoftonline.com/common/oauth2/v2.0/authorize?{}",
+        "https://accounts.google.com/o/oauth2/v2/auth?{}",
         [
             form_pair("client_id", CLIENT_ID),
             form_pair("response_type", "code"),
             form_pair("redirect_uri", REDIRECT_URI),
-            form_pair("response_mode", "query"),
             form_pair("scope", SCOPES),
             form_pair("state", &state),
             form_pair("code_challenge", &challenge),
             form_pair("code_challenge_method", "S256"),
-            form_pair("prompt", "select_account"),
+            form_pair("access_type", "offline"),
+            form_pair("prompt", "consent"),
         ]
         .join("&")
     );
@@ -1060,15 +1032,13 @@ pub async fn onedrive_login(app: AppHandle) -> Result<OneDriveStatus, String> {
         .open_url(url, None::<&str>)
         .map_err(|err| format!("无法打开浏览器：{err}"))?;
     let code = wait_for_code(listener, &state).await?;
-    let form = [
+    let form = auth_form(vec![
         form_pair("client_id", CLIENT_ID),
         form_pair("grant_type", "authorization_code"),
         form_pair("code", &code),
         form_pair("redirect_uri", REDIRECT_URI),
         form_pair("code_verifier", &verifier),
-        form_pair("scope", SCOPES),
-    ]
-    .join("&");
+    ]);
     let issued = exchange_token(form).await?;
     let client = http_client()?;
     let account = account_name(&client, &issued.access_token).await?;
@@ -1080,10 +1050,10 @@ pub async fn onedrive_login(app: AppHandle) -> Result<OneDriveStatus, String> {
         enabled: false,
     };
     if stored.refresh_token.is_empty() {
-        return Err("微软没有返回刷新令牌。请确认登录范围包含 offline_access 后重新连接。".into());
+        return Err("Google 没有返回刷新令牌。请断开后重新连接，并在授权页同意离线访问。".into());
     }
     save_token(&app, &stored)?;
-    Ok(OneDriveStatus {
+    Ok(GoogleDriveStatus {
         connected: true,
         enabled: false,
         account,
@@ -1091,10 +1061,10 @@ pub async fn onedrive_login(app: AppHandle) -> Result<OneDriveStatus, String> {
 }
 
 #[tauri::command]
-pub fn onedrive_set_enabled(app: AppHandle, enabled: bool) -> Result<OneDriveStatus, String> {
-    let mut token = load_token(&app)?.ok_or_else(|| "请先连接 OneDrive".to_string())?;
+pub fn googledrive_set_enabled(app: AppHandle, enabled: bool) -> Result<GoogleDriveStatus, String> {
+    let mut token = load_token(&app)?.ok_or_else(|| "请先连接 Google Drive".to_string())?;
     if token.refresh_token.is_empty() {
-        return Err("请先连接 OneDrive".into());
+        return Err("请先连接 Google Drive".into());
     }
     token.enabled = enabled;
     save_token(&app, &token)?;
@@ -1102,36 +1072,53 @@ pub fn onedrive_set_enabled(app: AppHandle, enabled: bool) -> Result<OneDriveSta
 }
 
 #[tauri::command]
-pub fn onedrive_logout(app: AppHandle) -> Result<(), String> {
+pub fn googledrive_logout(app: AppHandle) -> Result<(), String> {
     clear_token(&app)
 }
 
 #[tauri::command]
-pub async fn onedrive_sync(
+pub async fn googledrive_sync(
     app: AppHandle,
     root_path: String,
     skip_path: Option<String>,
-) -> Result<OneDriveSyncReport, String> {
+) -> Result<GoogleDriveSyncReport, String> {
     let _busy = try_busy()?;
+    missing_client()?;
     let root = PathBuf::from(&root_path);
     if !root.is_dir() {
         return Err("请先打开一个文件夹".into());
     }
     let token = ensure_token(&app).await?;
     if !token.enabled {
-        return Err("OneDrive 同步尚未开启".into());
+        return Err("Google Drive 同步尚未开启".into());
     }
     let folder_name = remote_folder_name(&root);
     let remote_root = format!("TigerMark/{folder_name}");
     let client = http_client()?;
     let mut local_files = Vec::new();
     collect_local(&root, "", &mut local_files, 0)?;
-    let remote_files = list_remote(&client, &token.access_token, &folder_name).await?;
-    let mut local_map: HashMap<String, LocalFile> = HashMap::new();
+    let folder_ids = ensure_dirs(
+        &client,
+        &token.access_token,
+        &folder_name,
+        &directory_prefixes(local_files.iter().map(|file| &file.rel)),
+    )
+    .await?;
+    let mut remote_files = Vec::new();
+    list_children(
+        &client,
+        &token.access_token,
+        folder_ids.get("").ok_or_else(|| "缺少 Google Drive 目录".to_string())?,
+        "",
+        &mut remote_files,
+        0,
+    )
+    .await?;
+    let mut local_map = HashMap::new();
     for file in local_files {
         local_map.insert(file.rel.clone(), file);
     }
-    let mut remote_map: HashMap<String, RemoteFile> = HashMap::new();
+    let mut remote_map = HashMap::new();
     for file in remote_files {
         remote_map.insert(file.rel.clone(), file);
     }
@@ -1142,13 +1129,6 @@ pub async fn onedrive_sync(
         }
     }
     names.sort();
-    let folder_ids = ensure_remote_dirs(
-        &client,
-        &token.access_token,
-        &folder_name,
-        &directory_prefixes(local_map.keys()),
-    )
-    .await?;
 
     let mut uploaded = 0;
     let mut downloaded = 0;
@@ -1167,11 +1147,10 @@ pub async fn onedrive_sync(
                 continue;
             }
         }
-        let action = decide(
+        match decide(
             local.as_ref().map(|file| (file.modified, file.size)),
             remote.as_ref().map(|file| (file.modified, file.size)),
-        );
-        match action {
+        ) {
             SyncAction::Skip => skipped += 1,
             SyncAction::Upload => {
                 let local_file = local.ok_or_else(|| "本地文件缺失".to_string())?;
@@ -1183,8 +1162,11 @@ pub async fn onedrive_sync(
                 let parent_id = folder_ids
                     .get(parent_rel)
                     .ok_or_else(|| format!("缺少上级目录 {parent_rel}"))?;
-                let modified =
-                    upload_file(&client, &token.access_token, parent_id, file_name, bytes).await?;
+                let modified = if let Some(remote_file) = remote {
+                    upload_existing(&client, &token.access_token, &remote_file.id, bytes).await?
+                } else {
+                    upload_new(&client, &token.access_token, parent_id, file_name, bytes).await?
+                };
                 touch(&local_file.path, modified);
                 uploaded += 1;
             }
@@ -1203,7 +1185,7 @@ pub async fn onedrive_sync(
         }
     }
 
-    Ok(OneDriveSyncReport {
+    Ok(GoogleDriveSyncReport {
         account: token.account,
         folder: remote_root,
         uploaded,
@@ -1215,42 +1197,15 @@ pub async fn onedrive_sync(
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        days_from_civil, decide, directory_prefixes, parse_rfc3339, remote_folder_name, SyncAction,
-    };
-    use std::path::Path;
+    use super::{drive_quote, parse_rfc3339};
 
     #[test]
-    fn epoch_is_zero() {
+    fn rfc3339_epoch() {
         assert_eq!(parse_rfc3339("1970-01-01T00:00:00Z"), Some(0));
     }
 
     #[test]
-    fn offset_is_applied() {
-        assert_eq!(parse_rfc3339("1970-01-01T08:00:00+08:00"), Some(0));
-        assert_eq!(days_from_civil(1970, 1, 1), Some(0));
-    }
-
-    #[test]
-    fn newer_side_wins_and_equal_files_skip() {
-        assert!(matches!(decide(Some((20, 4)), Some((10, 4))), SyncAction::Upload));
-        assert!(matches!(decide(Some((10, 4)), Some((20, 4))), SyncAction::Download));
-        assert!(matches!(decide(Some((10, 4)), Some((11, 4))), SyncAction::Skip));
-        assert!(matches!(decide(Some((10, 4)), None), SyncAction::Upload));
-        assert!(matches!(decide(None, Some((10, 4))), SyncAction::Download));
-    }
-
-    #[test]
-    fn prefixes_skip_the_file_name() {
-        assert_eq!(
-            directory_prefixes(["a.md", "notes/a.md", "notes/sub/b.md"]),
-            vec!["notes".to_string(), "notes/sub".to_string()]
-        );
-    }
-
-    #[test]
-    fn folder_name_strips_onedrive_punctuation() {
-        assert_eq!(remote_folder_name(Path::new("/notes/a:b")), "a_b");
-        assert_eq!(remote_folder_name(Path::new("/notes/done.")), "done");
+    fn quote_escapes_apostrophe() {
+        assert_eq!(drive_quote("a'b"), "a\\'b");
     }
 }

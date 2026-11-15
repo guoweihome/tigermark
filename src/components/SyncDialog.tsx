@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import type { NutstoreStatus, OneDriveStatus } from '../vite-env'
+import type { GoogleDriveStatus, NutstoreStatus } from '../vite-env'
 
 interface SyncDialogProps {
   rootPath: string | null
@@ -9,7 +9,7 @@ interface SyncDialogProps {
 }
 
 export function SyncDialog({ rootPath, skipPath, onClose, onDidSync }: SyncDialogProps) {
-  const [drive, setDrive] = useState<OneDriveStatus | null>(null)
+  const [drive, setDrive] = useState<GoogleDriveStatus | null>(null)
   const [driveError, setDriveError] = useState('')
   const [driveNote, setDriveNote] = useState('')
   const [driveTask, setDriveTask] = useState<'' | 'login' | 'sync' | 'logout'>('')
@@ -24,7 +24,7 @@ export function SyncDialog({ rootPath, skipPath, onClose, onDidSync }: SyncDialo
 
   useEffect(() => {
     let stop = false
-    void window.tigermark.oneDriveStatus().then((result) => {
+    void window.tigermark.googleDriveStatus().then((result) => {
       if (stop) return
       if (result.ok && result.data) setDrive(result.data)
       else setDrive({ connected: false, enabled: false, account: '' })
@@ -43,10 +43,10 @@ export function SyncDialog({ rootPath, skipPath, onClose, onDidSync }: SyncDialo
     setDriveTask('login')
     setDriveError('')
     setDriveNote('')
-    const result = await window.tigermark.oneDriveLogin()
+    const result = await window.tigermark.googleDriveLogin()
     setDriveTask('')
     if (!result.ok || !result.data) {
-      setDriveError(result.error ?? '连接 OneDrive 失败')
+      setDriveError(result.error ?? '连接 Google Drive 失败')
       return
     }
     setDrive(result.data)
@@ -55,7 +55,7 @@ export function SyncDialog({ rootPath, skipPath, onClose, onDidSync }: SyncDialo
   const disconnectDrive = async () => {
     setDriveTask('logout')
     setDriveError('')
-    const result = await window.tigermark.oneDriveLogout()
+    const result = await window.tigermark.googleDriveLogout()
     setDriveTask('')
     if (!result.ok) {
       setDriveError(result.error ?? '断开失败')
@@ -70,7 +70,7 @@ export function SyncDialog({ rootPath, skipPath, onClose, onDidSync }: SyncDialo
     setDriveTask('sync')
     setDriveError('')
     setDriveNote('')
-    const result = await window.tigermark.oneDriveSync(rootPath, skipPath)
+    const result = await window.tigermark.googleDriveSync(rootPath, skipPath)
     setDriveTask('')
     if (!result.ok || !result.data) {
       setDriveError(result.error ?? '同步失败')
@@ -87,9 +87,9 @@ export function SyncDialog({ rootPath, skipPath, onClose, onDidSync }: SyncDialo
   const setDriveEnabled = async (enabled: boolean) => {
     setDriveError('')
     if (!enabled) setDriveNote('')
-    const result = await window.tigermark.oneDriveSetEnabled(enabled)
+    const result = await window.tigermark.googleDriveSetEnabled(enabled)
     if (!result.ok || !result.data) {
-      setDriveError(result.error ?? '无法切换 OneDrive 同步')
+      setDriveError(result.error ?? '无法切换 Google Drive 同步')
       return
     }
     setDrive(result.data)
@@ -169,7 +169,7 @@ export function SyncDialog({ rootPath, skipPath, onClose, onDidSync }: SyncDialo
         </p>
         {!rootPath ? <p className="sync-error">请先打开一个文件夹，再开启同步。</p> : null}
 
-        <h3 className="sync-subtitle">OneDrive</h3>
+        <h3 className="sync-subtitle">Google Drive</h3>
         {drive?.connected ? (
           <p className="sync-meta">
             已连接{drive.account ? `：${drive.account}` : ''}。
@@ -188,7 +188,7 @@ export function SyncDialog({ rootPath, skipPath, onClose, onDidSync }: SyncDialo
               disabled={driveBusy}
               onClick={() => void connectDrive()}
             >
-              {driveTask === 'login' ? '正在连接…' : '连接 OneDrive'}
+              {driveTask === 'login' ? '正在连接…' : '连接 Google Drive'}
             </button>
           ) : drive.enabled ? (
             <>
