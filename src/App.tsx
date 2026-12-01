@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { FileEntry, ViewMode } from './vite-env'
 import { ConfirmLeaveDialog } from './components/ConfirmLeaveDialog'
 import { FileTree } from './components/FileTree'
+import { NoteCards } from './components/NoteCards'
 import { GlobalSearch } from './components/GlobalSearch'
 import { MarkdownEditor, type MarkdownEditorHandle } from './components/MarkdownEditor'
 import { MarkdownPreview, type MarkdownPreviewHandle } from './components/MarkdownPreview'
@@ -345,6 +346,15 @@ export default function App() {
     },
     [persistSession],
   )
+
+  const closeFile = useCallback(async () => {
+    if (!(await confirmUnsavedRef.current())) return
+    setActivePath(null)
+    setContent('')
+    setDirty(false)
+    setSidebarOpen(false)
+    persistSession({ activePath: null })
+  }, [persistSession])
 
   const openDirectory = useCallback(async () => {
     if (!(await confirmUnsavedRef.current())) return
@@ -905,6 +915,8 @@ export default function App() {
           setNamePrompt({ kind: 'createFile', dirPath: rootPath, board: true })
         }}
         onOpenSync={() => setSyncOpen(true)}
+        showBack={isPhone && Boolean(activePath)}
+        onBack={() => void closeFile()}
       />
 
       <div className={`workspace${isResizing ? ' is-resizing' : ''}${sidebarOpen ? '' : ' sidebar-closed'}`}>
@@ -1000,6 +1012,18 @@ export default function App() {
             {rootPath ? (
               hasFilter && filteredTree.length === 0 ? (
                 <div className="sidebar-empty-filter">未找到匹配文件</div>
+              ) : isPhone ? (
+                <NoteCards
+                  entries={filteredTree}
+                  activePath={activePath}
+                  onOpenFile={openFile}
+                  onCreateFile={createFile}
+                  onCreateFolder={createFolder}
+                  onDelete={deleteEntry}
+                  onRename={renameEntry}
+                  onReveal={(entry) => void revealInFolder(entry)}
+                  revealLabel={revealInFolderLabel(window.tigermark?.platform ?? '')}
+                />
               ) : (
                 <FileTree
                   entries={filteredTree}
@@ -1106,10 +1130,24 @@ export default function App() {
                 </section>
               )}
             </div>
+          ) : isPhone && rootPath ? (
+            <div className="note-library">
+              <NoteCards
+                entries={filteredTree}
+                activePath={activePath}
+                onOpenFile={openFile}
+                onCreateFile={createFile}
+                onCreateFolder={createFolder}
+                onDelete={deleteEntry}
+                onRename={renameEntry}
+                onReveal={(entry) => void revealInFolder(entry)}
+                revealLabel={revealInFolderLabel(window.tigermark?.platform ?? '')}
+              />
+            </div>
           ) : (
             <div className="empty-editor">
               <h1>TigerMark</h1>
-              <p>左侧打开目录，选择 Markdown 文件开始写作</p>
+              <p>{isPhone ? '打开一个文件夹，笔记会以卡片显示' : '左侧打开目录，选择 Markdown 文件开始写作'}</p>
               {!isPhone && (
               <div className="hint-row">
                 <kbd>⌘/Ctrl</kbd>+<kbd>B</kbd> 侧边栏

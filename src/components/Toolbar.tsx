@@ -46,6 +46,8 @@ interface ToolbarProps {
   boardActive: boolean
   onNewBoard: () => void
   onOpenSync: () => void
+  showBack?: boolean
+  onBack?: () => void
 }
 
 const THEME_CYCLE: ThemePreference[] = ['light', 'dark', 'system']
@@ -86,6 +88,8 @@ export function Toolbar({
   boardActive,
   onNewBoard,
   onOpenSync,
+  showBack = false,
+  onBack,
 }: ToolbarProps) {
   const [fonts, setFonts] = useState<string[]>(() => {
     const presets: string[] = [...PRESET_FONTS]
@@ -125,6 +129,11 @@ export function Toolbar({
     <header className={`toolbar${isMac ? ' is-mac' : ''}`} onMouseDown={onTitlebarMouseDown}>
       <div className="toolbar-drag" data-tauri-drag-region />
       <div className="toolbar-left">
+        {showBack && (
+          <button type="button" className="titlebar-btn back-btn" title="返回笔记" onClick={onBack}>
+            ‹
+          </button>
+        )}
         <button
           type="button"
           className={`titlebar-btn${sidebarOpen ? ' active' : ''}`}

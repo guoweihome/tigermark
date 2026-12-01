@@ -209,26 +209,6 @@ fn file_url(path: &str) -> String {
     )
 }
 
-fn remote_folder_name(root: &Path) -> String {
-    let raw = root
-        .file_name()
-        .map(|value| value.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "notes".into());
-    let cleaned: String = raw
-        .chars()
-        .map(|ch| match ch {
-            '"' | '*' | ':' | '<' | '>' | '?' | '\\' | '|' => '_',
-            _ => ch,
-        })
-        .collect();
-    let cleaned = cleaned.trim().trim_end_matches(|ch: char| ch == '.' || ch == ' ');
-    if cleaned.is_empty() {
-        "notes".into()
-    } else {
-        cleaned.to_string()
-    }
-}
-
 fn should_skip_name(name: &str) -> bool {
     name.starts_with('.')
         || name == "node_modules"
@@ -701,13 +681,11 @@ pub async fn jianguoyun_sync(
     if !stored.enabled {
         return Err("坚果云同步尚未开启".into());
     }
-    let folder_name = remote_folder_name(&root);
-    let remote_root = format!("TigerMark/{folder_name}");
+    let remote_root = "TigerMark".to_string();
     let client = http_client()?;
     let mut local_files = Vec::new();
     collect_local(&root, "", &mut local_files, 0)?;
     let mut directories = std::collections::BTreeSet::new();
-    directories.insert("TigerMark".into());
     directories.insert(remote_root.clone());
     for file in &local_files {
         if let Some((parent, _)) = file.rel.rsplit_once('/') {

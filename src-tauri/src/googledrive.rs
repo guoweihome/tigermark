@@ -339,26 +339,6 @@ fn api_error(status: u16, body: &str) -> String {
     }
 }
 
-fn remote_folder_name(root: &Path) -> String {
-    let raw = root
-        .file_name()
-        .map(|value| value.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "notes".into());
-    let cleaned: String = raw
-        .chars()
-        .map(|ch| match ch {
-            '"' | '*' | ':' | '<' | '>' | '?' | '\\' | '|' => '_',
-            _ => ch,
-        })
-        .collect();
-    let cleaned = cleaned.trim().trim_end_matches(|ch: char| ch == '.' || ch == ' ');
-    if cleaned.is_empty() {
-        "notes".into()
-    } else {
-        cleaned.to_string()
-    }
-}
-
 fn should_skip_name(name: &str) -> bool {
     name.starts_with('.')
         || name == "node_modules"
@@ -416,7 +396,9 @@ async fn exchange_token(form: String) -> Result<TokenResponse, String> {
         .body(form)
         .send()
         .await
-        .map_err(|err| format!("无法连接 Google 登录服务：{err}"))?;
+        .map_err(|err| {
+            format!("无法连接 Google 登录服务：{err}")
+        })?;
     if !response.status().is_success() {
         let body = response.text().await.unwrap_or_default();
         return Err(friendly_auth_error(&body));
@@ -711,11 +693,9 @@ async fn create_folder(
 async fn ensure_dirs(
     client: &reqwest::Client,
     token: &str,
-    workspace: &str,
     prefixes: &[String],
 ) -> Result<HashMap<String, String>, String> {
-    let tiger = create_folder(client, token, "root", "TigerMark").await?;
-    let notes = create_folder(client, token, &tiger, workspace).await?;
+    let notes = create_folder(client, token, "root", "TigerMark").await?;
     let mut ids = HashMap::new();
     ids.insert(String::new(), notes.clone());
     let mut ordered = prefixes.to_vec();
@@ -1098,15 +1078,13 @@ pub async fn googledrive_sync(
     if !token.enabled {
         return Err("Google Drive 同步尚未开启".into());
     }
-    let folder_name = remote_folder_name(&root);
-    let remote_root = format!("TigerMark/{folder_name}");
+    let remote_root = "TigerMark";
     let client = http_client()?;
     let mut local_files = Vec::new();
     collect_local(&root, "", &mut local_files, 0)?;
     let folder_ids = ensure_dirs(
         &client,
         &token.access_token,
-        &folder_name,
         &directory_prefixes(local_files.iter().map(|file| &file.rel)),
     )
     .await?;
@@ -1193,7 +1171,7 @@ pub async fn googledrive_sync(
 
     Ok(GoogleDriveSyncReport {
         account: token.account,
-        folder: remote_root,
+        folder: remote_root.to_string(),
         uploaded,
         downloaded,
         skipped,

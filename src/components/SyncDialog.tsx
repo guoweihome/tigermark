@@ -164,8 +164,8 @@ export function SyncDialog({ rootPath, skipPath, onClose, onDidSync }: SyncDialo
       >
         <h2 id="sync-title">同步</h2>
         <p className="dialog-message">
-          默认关闭。连接后还要开启同步，才会把当前文件夹和网盘里的 TigerMark
-          目录对齐。较新的文件会覆盖较旧的，不会删除任何一边的文件。
+          默认关闭。连接后还要开启同步，才会把当前打开的文件夹和网盘里的 TigerMark
+          目录对齐。TigerMark 就是同步根，它下面的目录和文件会进到当前文件夹里。较新的文件会覆盖较旧的，不会删除任何一边的文件。
         </p>
         {!rootPath ? <p className="sync-error">请先打开一个文件夹，再开启同步。</p> : null}
 
