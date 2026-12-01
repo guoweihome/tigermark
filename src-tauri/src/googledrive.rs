@@ -14,8 +14,14 @@ use tauri_plugin_opener::OpenerExt;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
-const CLIENT_ID: &str = "";
-const CLIENT_SECRET: &str = "";
+const CLIENT_ID: &str = match option_env!("GOOGLE_CLIENT_ID") {
+    Some(value) => value,
+    None => "",
+};
+const CLIENT_SECRET: &str = match option_env!("GOOGLE_CLIENT_SECRET") {
+    Some(value) => value,
+    None => "",
+};
 const REDIRECT_URI: &str = "http://127.0.0.1:47322/callback";
 const AUTH_PORT: u16 = 47322;
 const SCOPES: &str = "openid email https://www.googleapis.com/auth/drive.file";
@@ -46,7 +52,7 @@ fn try_busy() -> Result<BusyGuard, String> {
 
 fn missing_client() -> Result<(), String> {
     if CLIENT_ID.is_empty() {
-        return Err("还没有配置 Google 客户端。请在 Google Cloud 创建一个「桌面应用」OAuth 客户端，重定向地址填 http://127.0.0.1:47322/callback，把客户端 ID 配进应用后再连接。".into());
+        return Err("还没有配置 Google 客户端。构建时需要设置 GOOGLE_CLIENT_ID 和 GOOGLE_CLIENT_SECRET。".into());
     }
     Ok(())
 }
