@@ -147,7 +147,9 @@ pub fn run() {
                         let _ = window.set_focus();
                     }
                 }
-                _ => {}
+                _ => {
+                    let _ = app;
+                }
             }
         });
 }

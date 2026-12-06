@@ -524,6 +524,7 @@ fn reveal_main(app: &AppHandle) {
     let Some(window) = app.get_webview_window("main") else {
         return;
     };
+    #[cfg(desktop)]
     let _ = window.unminimize();
     let _ = window.show();
     let _ = window.set_focus();
