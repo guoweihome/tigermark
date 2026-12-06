@@ -18,9 +18,6 @@ export function clampFontSize(value: unknown): number {
 
 export const PRESET_FONTS = [
   'Menlo',
-  'IBM Plex Sans',
-  'JetBrains Mono',
-  'Fraunces',
   'PingFang SC',
   'Hiragino Sans GB',
   'Songti SC',
