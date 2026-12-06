@@ -140,10 +140,7 @@ fn now_secs() -> i64 {
 }
 
 fn http_client() -> Result<reqwest::Client, String> {
-    reqwest::Client::builder()
-        .timeout(Duration::from_secs(120))
-        .build()
-        .map_err(|err| err.to_string())
+    crate::net::http_client_for("https://oauth2.googleapis.com/token")
 }
 
 fn token_path(app: &AppHandle) -> Result<PathBuf, String> {
@@ -397,7 +394,10 @@ async fn exchange_token(form: String) -> Result<TokenResponse, String> {
         .send()
         .await
         .map_err(|err| {
-            format!("无法连接 Google 登录服务：{err}")
+            format!(
+                "无法连接 Google 登录服务：{}",
+                crate::net::describe_error(&err)
+            )
         })?;
     if !response.status().is_success() {
         let body = response.text().await.unwrap_or_default();
@@ -493,27 +493,99 @@ async fn read_login_request(stream: &mut TcpStream) -> Result<String, String> {
     Ok(path.to_string())
 }
 
-fn login_page(ok: bool) -> &'static str {
-    if ok {
-        "<!doctype html><meta charset=\"utf-8\"><title>TigerMark</title><body style=\"font-family:sans-serif;padding:48px\"><p>已登录 Google Drive，可以回到 TigerMark。</p>"
-    } else {
-        "<!doctype html><meta charset=\"utf-8\"><title>TigerMark</title><body style=\"font-family:sans-serif;padding:48px\"><p>登录没有完成，请回到 TigerMark 再试一次。</p>"
+pub struct OauthReturn {
+    slot: std::sync::Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
+}
+
+impl Default for OauthReturn {
+    fn default() -> Self {
+        Self {
+            slot: std::sync::Mutex::new(None),
+        }
     }
 }
 
-async fn write_login_page(stream: &mut TcpStream, ok: bool) {
-    let body = login_page(ok);
+pub fn signal_oauth_return(app: &AppHandle) {
+    let Some(state) = app.try_state::<OauthReturn>() else {
+        return;
+    };
+    let sender = state
+        .slot
+        .lock()
+        .unwrap_or_else(|err| err.into_inner())
+        .take();
+    drop(state);
+    if let Some(sender) = sender {
+        let _ = sender.send(());
+    }
+}
+
+fn reveal_main(app: &AppHandle) {
+    let Some(window) = app.get_webview_window("main") else {
+        return;
+    };
+    let _ = window.unminimize();
+    let _ = window.show();
+    let _ = window.set_focus();
+}
+
+fn login_page(ok: bool) -> String {
+    if ok {
+        r#"<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>回到 TigerMark</title>
+<style>
+  body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: #f4f1ea; color: #1c2430; font-family: "Segoe UI", sans-serif; }
+  main { width: min(420px, calc(100vw - 48px)); padding: 28px 28px 24px; background: #fff; border-radius: 16px; box-shadow: 0 16px 40px rgba(28, 36, 48, 0.12); }
+  h1 { margin: 0 0 8px; font-size: 22px; }
+  p { margin: 0; line-height: 1.6; color: #3a4452; }
+  a.open { display: flex; align-items: center; justify-content: center; margin-top: 20px; height: 40px; border-radius: 8px; background: #12181f; color: #f4f6f8; text-decoration: none; }
+  button { margin-top: 12px; width: 100%; height: 36px; border: 1px solid #c9c3b8; border-radius: 8px; background: transparent; color: #12181f; font: inherit; cursor: pointer; }
+</style>
+<main>
+  <h1>Google 授权成功</h1>
+  <p>点下面的按钮后，浏览器会询问是否打开 TigerMark。确认后焦点回到应用，再继续完成登录。</p>
+  <a class="open" href="tigermark://oauth/continue">返回 TigerMark</a>
+  <p class="note">请在弹出的确认框里选择打开。</p>
+  <button type="button" id="stay">没有弹出确认？点此继续登录</button>
+</main>
+<script>
+  document.getElementById('stay').addEventListener('click', async () => {
+    const button = document.getElementById('stay');
+    button.disabled = true;
+    try { await fetch('/continue'); } catch (e) {}
+    document.querySelector('main').innerHTML = '<h1>已回到 TigerMark</h1><p>可以关闭这个页面，登录会在应用里继续。</p>';
+  });
+</script>
+"#
+        .to_string()
+    } else {
+        "<!doctype html><meta charset=\"utf-8\"><title>TigerMark</title><body style=\"font-family:sans-serif;padding:48px\"><p>登录没有完成，请回到 TigerMark 再试一次。</p>".to_string()
+    }
+}
+
+async fn write_html(stream: &mut TcpStream, status: &str, body: &str) {
     let payload = format!(
-        "HTTP/1.1 {}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-        if ok { "200 OK" } else { "400 Bad Request" },
+        "HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
         body.len()
     );
     let _ = stream.write_all(payload.as_bytes()).await;
 }
 
-async fn wait_for_code(listener: TcpListener, expected_state: &str) -> Result<String, String> {
+async fn write_empty(stream: &mut TcpStream) {
+    let payload = "HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+    let _ = stream.write_all(payload.as_bytes()).await;
+}
+
+async fn wait_for_code(
+    listener: TcpListener,
+    expected_state: &str,
+    app: &AppHandle,
+) -> Result<String, String> {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(180);
-    loop {
+    let code = loop {
         let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
         if remaining.is_zero() {
             return Err("登录超时，请重新连接".into());
@@ -523,24 +595,74 @@ async fn wait_for_code(listener: TcpListener, expected_state: &str) -> Result<St
             .map_err(|_| "登录超时，请重新连接".to_string())?
             .map_err(|err| err.to_string())?;
         let path = read_login_request(&mut stream).await.unwrap_or_default();
+        if path.starts_with("/favicon") {
+            write_empty(&mut stream).await;
+            continue;
+        }
         if !path.starts_with("/callback") {
-            write_login_page(&mut stream, false).await;
+            write_html(&mut stream, "404 Not Found", &login_page(false)).await;
             continue;
         }
         if let Some(error) = query_param(&path, "error") {
-            write_login_page(&mut stream, false).await;
+            write_html(&mut stream, "400 Bad Request", &login_page(false)).await;
             let description = query_param(&path, "error_description").unwrap_or(error);
             return Err(friendly_auth_error(&description));
         }
         let state = query_param(&path, "state").unwrap_or_default();
         let code = query_param(&path, "code").unwrap_or_default();
         if state != expected_state || code.is_empty() {
-            write_login_page(&mut stream, false).await;
+            write_html(&mut stream, "400 Bad Request", &login_page(false)).await;
             return Err("登录回调无效，请重新连接".into());
         }
-        write_login_page(&mut stream, true).await;
-        return Ok(code);
+        write_html(&mut stream, "200 OK", &login_page(true)).await;
+        break code;
+    };
+
+    let receiver = if let Some(state) = app.try_state::<OauthReturn>() {
+        let (sender, receiver) = tokio::sync::oneshot::channel();
+        *state.slot.lock().unwrap_or_else(|err| err.into_inner()) = Some(sender);
+        Some(receiver)
+    } else {
+        None
+    };
+    let confirm_deadline = tokio::time::Instant::now() + Duration::from_secs(180);
+    let http_confirm = async {
+        loop {
+            let remaining = confirm_deadline.saturating_duration_since(tokio::time::Instant::now());
+            if remaining.is_zero() {
+                return Err("登录超时，请重新连接".to_string());
+            }
+            let (mut stream, _) = tokio::time::timeout(remaining, listener.accept())
+                .await
+                .map_err(|_| "登录超时，请重新连接".to_string())?
+                .map_err(|err| err.to_string())?;
+            let path = read_login_request(&mut stream).await.unwrap_or_default();
+            if path.starts_with("/continue") {
+                write_empty(&mut stream).await;
+                return Ok(());
+            }
+            if path.starts_with("/favicon") {
+                write_empty(&mut stream).await;
+                continue;
+            }
+            write_html(&mut stream, "404 Not Found", &login_page(false)).await;
+        }
+    };
+    let opened = async {
+        match receiver {
+            Some(receiver) => receiver.await.map_err(|_| "登录确认已取消".to_string()),
+            None => std::future::pending().await,
+        }
+    };
+    let confirmed = tokio::select! {
+        result = http_confirm => result,
+        result = opened => result,
+    };
+    if let Some(state) = app.try_state::<OauthReturn>() {
+        state.slot.lock().unwrap_or_else(|err| err.into_inner()).take();
     }
+    confirmed?;
+    Ok(code)
 }
 
 fn collect_local(dir: &Path, rel: &str, out: &mut Vec<LocalFile>, depth: u8) -> Result<(), String> {
@@ -1017,7 +1139,8 @@ pub async fn googledrive_login(app: AppHandle) -> Result<GoogleDriveStatus, Stri
     app.opener()
         .open_url(url, None::<&str>)
         .map_err(|err| format!("无法打开浏览器：{err}"))?;
-    let code = wait_for_code(listener, &state).await?;
+    let code = wait_for_code(listener, &state, &app).await?;
+    reveal_main(&app);
     let form = auth_form(vec![
         form_pair("client_id", CLIENT_ID),
         form_pair("grant_type", "authorization_code"),
@@ -1025,7 +1148,10 @@ pub async fn googledrive_login(app: AppHandle) -> Result<GoogleDriveStatus, Stri
         form_pair("redirect_uri", REDIRECT_URI),
         form_pair("code_verifier", &verifier),
     ]);
-    let issued = exchange_token(form).await?;
+    let issued = exchange_token(form).await.map_err(|err| {
+        reveal_main(&app);
+        err
+    })?;
     let client = http_client()?;
     let account = account_name(&client, &issued.access_token).await?;
     let stored = StoredToken {
@@ -1039,6 +1165,7 @@ pub async fn googledrive_login(app: AppHandle) -> Result<GoogleDriveStatus, Stri
         return Err("Google 没有返回刷新令牌。请断开后重新连接，并在授权页同意离线访问。".into());
     }
     save_token(&app, &stored)?;
+    reveal_main(&app);
     Ok(GoogleDriveStatus {
         connected: true,
         enabled: false,

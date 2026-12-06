@@ -1,6 +1,6 @@
 [package]
 name = "tigermark"
-version = "2.4.2"
+version = "2.4.3"
 description = "Cross-platform desktop Markdown editor"
 authors = ["tigermark"]
 license = "MIT"
@@ -17,7 +17,7 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 base64 = "0.22"
 getrandom = "0.2"
-reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "rustls-tls-native-roots", "system-proxy"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "rustls-tls-native-roots", "system-proxy", "socks"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"

@@ -1,4 +1,5 @@
 mod commands;
+mod net;
 #[cfg(desktop)]
 mod menu;
 mod jianguoyun;
@@ -53,6 +54,7 @@ pub fn run() {
 
     let builder = builder
         .manage(CloseState::default())
+        .manage(googledrive::OauthReturn::default())
         .invoke_handler(tauri::generate_handler![
             commands::get_platform,
             commands::dialog_open_directory,
@@ -126,6 +128,17 @@ pub fn run() {
         .expect("error while building TigerMark")
         .run(|app, event| {
             match event {
+                #[cfg(target_os = "macos")]
+                tauri::RunEvent::Opened { urls } => {
+                    if urls.iter().any(|url| url.scheme() == "tigermark") {
+                        googledrive::signal_oauth_return(app);
+                        if let Some(window) = app.get_webview_window("main") {
+                            let _ = window.unminimize();
+                            let _ = window.show();
+                            let _ = window.set_focus();
+                        }
+                    }
+                }
                 #[cfg(target_os = "macos")]
                 tauri::RunEvent::Reopen { .. } => {
                     if let Some(window) = app.get_webview_window("main") {
