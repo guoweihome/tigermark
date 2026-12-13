@@ -10,7 +10,9 @@ import { getCurrentWindow } from '@tauri-apps/api/window'
 import { useEffect, useState, type MouseEvent } from 'react'
 import {
   IconBoard,
+  IconChevron,
   IconFolder,
+  IconFontSize,
   IconMonitor,
   IconMoon,
   IconPlus,
@@ -131,7 +133,7 @@ export function Toolbar({
       <div className="toolbar-left">
         {showBack && (
           <button type="button" className="titlebar-btn back-btn" title="返回笔记" onClick={onBack}>
-            ‹
+            <IconChevron direction="left" />
           </button>
         )}
         <button
@@ -249,7 +251,7 @@ export function Toolbar({
             disabled={fontSize <= FONT_SIZE_MIN}
             onClick={() => onFontSizeChange(fontSize - 1)}
           >
-            A−
+            <IconFontSize increase={false} />
           </button>
           <span className="font-size-value" aria-live="polite">
             {fontSize}
@@ -261,7 +263,7 @@ export function Toolbar({
             disabled={fontSize >= FONT_SIZE_MAX}
             onClick={() => onFontSizeChange(fontSize + 1)}
           >
-            A+
+            <IconFontSize increase />
           </button>
         </div>
         </>

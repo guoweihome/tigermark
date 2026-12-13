@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import type { FileEntry } from '../vite-env'
-import { IconBoard, IconFile, IconFolder } from './icons'
+import { IconBoard, IconChevron, IconFile, IconFolder, IconFolderOpen, IconMore } from './icons'
 
 interface FileTreeProps {
   entries: FileEntry[]
@@ -15,12 +15,11 @@ interface FileTreeProps {
   expandedPaths: Set<string>
   onToggleExpand: (path: string) => void
   expandAll?: boolean
-  depth?: number
 }
 
 export function FileTree(props: FileTreeProps) {
   return (
-    <ul className="file-tree" role="tree">
+    <ul className="file-tree" role="tree" aria-label="文件目录">
       {props.entries.map((entry) => (
         <TreeNode key={entry.path} entry={entry} {...props} />
       ))}
@@ -41,7 +40,6 @@ function TreeNode({
   expandedPaths,
   onToggleExpand,
   expandAll = false,
-  depth = 0,
 }: FileTreeProps & { entry: FileEntry }) {
   const [menuOpen, setMenuOpen] = useState(false)
   const isActive = activePath === entry.path
@@ -51,29 +49,32 @@ function TreeNode({
     return (
       <li role="treeitem" aria-expanded={expanded} className="tree-node">
         <div
-          className={`tree-row ${isActive ? 'active' : ''}`}
-          style={{ paddingLeft: 10 + depth * 14 }}
+          className="tree-row folder-row"
+          title={entry.name}
           onClick={() => onToggleExpand(entry.path)}
           onContextMenu={(e) => {
             e.preventDefault()
             setMenuOpen(true)
           }}
         >
-          <span className="chevron">{expanded ? '▾' : '▸'}</span>
+          <span className="chevron">
+            <IconChevron direction={expanded ? 'down' : 'right'} />
+          </span>
           <span className="node-icon folder">
-            <IconFolder />
+            {expanded ? <IconFolderOpen /> : <IconFolder />}
           </span>
           <span className="node-name">{entry.name}</span>
           <button
             type="button"
             className="node-more"
             title="更多"
+            aria-expanded={menuOpen}
             onClick={(e) => {
               e.stopPropagation()
               setMenuOpen((v) => !v)
             }}
           >
-            ···
+            <IconMore />
           </button>
         </div>
 
@@ -108,7 +109,6 @@ function TreeNode({
                 expandedPaths={expandedPaths}
                 onToggleExpand={onToggleExpand}
                 expandAll={expandAll}
-                depth={depth + 1}
               />
             ))}
           </ul>
@@ -117,11 +117,12 @@ function TreeNode({
     )
   }
 
+  const extension = entry.name.match(/\.(?:board\.json|md)$/i)?.[0] ?? ''
   return (
-    <li role="treeitem" className="tree-node">
+    <li role="treeitem" aria-selected={isActive} className="tree-node">
       <div
-        className={`tree-row ${isActive ? 'active' : ''}`}
-        style={{ paddingLeft: 10 + depth * 14 }}
+        className={`tree-row${isActive ? ' active' : ''}`}
+        title={entry.name}
         onClick={() => onOpenFile(entry.path)}
         onContextMenu={(e) => {
           e.preventDefault()
@@ -130,19 +131,23 @@ function TreeNode({
       >
         <span className="chevron spacer" />
         <span className="node-icon file">
-          {entry.name.toLowerCase().endsWith('.board.json') ? <IconBoard /> : <IconFile />}
+          {extension.toLowerCase() === '.board.json' ? <IconBoard /> : <IconFile />}
         </span>
-        <span className="node-name">{entry.name}</span>
+        <span className="node-name">
+          {entry.name.slice(0, entry.name.length - extension.length)}
+          <span className="node-extension">{extension}</span>
+        </span>
         <button
           type="button"
           className="node-more"
           title="更多"
+          aria-expanded={menuOpen}
           onClick={(e) => {
             e.stopPropagation()
             setMenuOpen((v) => !v)
           }}
         >
-          ···
+          <IconMore />
         </button>
       </div>
 

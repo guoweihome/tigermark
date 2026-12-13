@@ -1,6 +1,7 @@
 import { forwardRef, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react'
 import { marked, Renderer } from 'marked'
 import DOMPurify from 'dompurify'
+import { IconChevron, IconClose } from './icons'
 
 interface MarkdownPreviewProps {
   content: string
@@ -249,10 +250,10 @@ export const MarkdownPreview = forwardRef<MarkdownPreviewHandle, MarkdownPreview
               {query.trim() ? (total === 0 ? '0/0' : `${active + 1}/${total}`) : ''}
             </span>
             <button type="button" className="find-bar-btn" title="上一个" onClick={() => jump(-1)}>
-              ↑
+              <IconChevron direction="up" />
             </button>
             <button type="button" className="find-bar-btn" title="下一个" onClick={() => jump(1)}>
-              ↓
+              <IconChevron direction="down" />
             </button>
             <button
               type="button"
@@ -264,7 +265,7 @@ export const MarkdownPreview = forwardRef<MarkdownPreviewHandle, MarkdownPreview
                 marksRef.current = []
               }}
             >
-              ×
+              <IconClose />
             </button>
           </div>
         )}

@@ -7,7 +7,7 @@ import { GlobalSearch } from './components/GlobalSearch'
 import { MarkdownEditor, type MarkdownEditorHandle } from './components/MarkdownEditor'
 import { MarkdownPreview, type MarkdownPreviewHandle } from './components/MarkdownPreview'
 import { NameDialog } from './components/NameDialog'
-import { IconFolder, IconNewFile, IconNewFolder } from './components/icons'
+import { IconClose, IconFolder, IconNewFile, IconNewFolder, IconSearch } from './components/icons'
 import { SyncDialog } from './components/SyncDialog'
 import { Toolbar } from './components/Toolbar'
 import { Whiteboard } from './components/Whiteboard'
@@ -945,7 +945,7 @@ export default function App() {
             style={{ width: sidebarVisible ? sidebarWidth : 0 }}
           >
             <div className="sidebar-header">
-              <span className="sidebar-title">
+              <span className="sidebar-title" title={rootPath ?? undefined}>
                 {folderLabel ?? '未打开目录'}
               </span>
               <div className="sidebar-actions">
@@ -975,19 +975,28 @@ export default function App() {
                 >
                   <IconNewFolder />
                 </button>
+                {isPhone && (
+                  <button
+                    type="button"
+                    className="icon-btn"
+                    aria-label="关闭侧边栏"
+                    onClick={() => setSidebarOpen(false)}
+                  >
+                    <IconClose />
+                  </button>
+                )}
               </div>
             </div>
 
           {rootPath && (
             <div className="sidebar-search">
+              <IconSearch />
               <input
                 ref={searchInputRef}
                 className="sidebar-search-input"
                 type="search"
                 value={fileQuery}
-                placeholder={
-                  isPhone ? '搜索文件' : isMac ? '搜索文件… ⌘P' : '搜索文件… Ctrl+P'
-                }
+                placeholder="搜索文件"
                 aria-label="搜索文件"
                 onChange={(e) => setFileQuery(e.target.value)}
                 onKeyDown={(e) => {
@@ -997,9 +1006,13 @@ export default function App() {
                   }
                 }}
               />
+              {!isPhone && !fileQuery && (
+                <kbd aria-hidden="true">{isMac ? '⌘P' : 'Ctrl+P'}</kbd>
+              )}
               <button
                 type="button"
                 className="sidebar-search-global"
+                aria-label="全文搜索"
                 title={isMac ? '全文搜索（⌘⇧F）' : '全文搜索（Ctrl+Shift+F）'}
                 onClick={toggleGlobalSearch}
               >

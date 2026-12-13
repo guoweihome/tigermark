@@ -1,6 +1,16 @@
-import { useState } from 'react'
+import { useLayoutEffect, useRef, useState } from 'react'
 import type { FileEntry } from '../vite-env'
-import { IconBoard, IconFile } from './icons'
+import {
+  IconBoard,
+  IconClose,
+  IconFile,
+  IconFolder,
+  IconMore,
+  IconNewFile,
+  IconNewFolder,
+  IconRename,
+  IconTrash,
+} from './icons'
 
 interface NoteCardsProps {
   entries: FileEntry[]
@@ -72,24 +82,34 @@ export function NoteCards({
     return <p className="note-empty">这个文件夹里还没有笔记。</p>
   }
 
+  function renderMenu(entry: FileEntry) {
+    return (
+      <CardMenu
+        entry={entry}
+        actions={[
+          ...(entry.isDirectory
+            ? [
+                { label: '新建文件', Icon: IconNewFile, onClick: () => onCreateFile(entry.path) },
+                { label: '新建文件夹', Icon: IconNewFolder, onClick: () => onCreateFolder(entry.path) },
+              ]
+            : []),
+          ...(revealLabel
+            ? [{ label: revealLabel, Icon: IconFolder, onClick: () => onReveal(entry) }]
+            : []),
+          { label: '重命名', Icon: IconRename, onClick: () => onRename(entry) },
+          { label: '删除', Icon: IconTrash, onClick: () => onDelete(entry), danger: true },
+        ]}
+      />
+    )
+  }
+
   return (
     <div className="note-board">
       {sections.map((section) => (
         <section key={section.key} className="note-section">
           <header className="note-section-title">
             <span>{section.title}</span>
-            {section.folder && (
-              <CardMenu
-                label="文件夹操作"
-                actions={[
-                  { label: '新建文件', onClick: () => onCreateFile(section.folder!.path) },
-                  { label: '新建文件夹', onClick: () => onCreateFolder(section.folder!.path) },
-                  { label: revealLabel, onClick: () => onReveal(section.folder!) },
-                  { label: '重命名', onClick: () => onRename(section.folder!) },
-                  { label: '删除', onClick: () => onDelete(section.folder!), danger: true },
-                ]}
-              />
-            )}
+            {section.folder && renderMenu(section.folder)}
           </header>
           {section.vacant ? (
             <p className="note-empty">空文件夹</p>
@@ -113,16 +133,7 @@ export function NoteCards({
                       <span className="note-card-name">{displayName(file.name)}</span>
                       <span className="note-card-kind">{board ? '白板' : '笔记'}</span>
                     </button>
-                    <CardMenu
-                      label="笔记操作"
-                      actions={[
-                        ...(revealLabel
-                          ? [{ label: revealLabel, onClick: () => onReveal(file) }]
-                          : []),
-                        { label: '重命名', onClick: () => onRename(file) },
-                        { label: '删除', onClick: () => onDelete(file), danger: true },
-                      ]}
-                    />
+                    {renderMenu(file)}
                   </article>
                 )
               })}
@@ -135,46 +146,65 @@ export function NoteCards({
 }
 
 function CardMenu({
-  label,
+  entry,
   actions,
 }: {
-  label: string
-  actions: { label: string; onClick: () => void; danger?: boolean }[]
+  entry: FileEntry
+  actions: { label: string; Icon: typeof IconFile; onClick: () => void; danger?: boolean }[]
 }) {
   const [open, setOpen] = useState(false)
+  const dialog = useRef<HTMLDialogElement>(null)
+  const label = entry.isDirectory ? '文件夹操作' : '笔记操作'
+  useLayoutEffect(() => {
+    if (open) dialog.current?.showModal()
+  }, [open])
+
   return (
     <>
       <button
         type="button"
         className="note-card-more"
         title={label}
-        aria-label={label}
-        onClick={(event) => {
-          event.stopPropagation()
-          setOpen((value) => !value)
-        }}
+        aria-label={`${label}：${entry.name}`}
+        aria-haspopup="dialog"
+        aria-expanded={open}
+        onClick={() => setOpen(true)}
       >
-        ···
+        <IconMore />
       </button>
       {open && (
-        <>
-          <div className="menu-backdrop" onClick={() => setOpen(false)} />
-          <div className="context-menu">
-            {actions.map((action) => (
+        <dialog
+          ref={dialog}
+          className="note-actions"
+          aria-label={`${label}：${entry.name}`}
+          onClose={() => setOpen(false)}
+          onClick={(event) => {
+            if (event.target === event.currentTarget) event.currentTarget.close()
+          }}
+        >
+          <div className="note-actions-body">
+            <div className="note-actions-header">
+              <span>{entry.name}</span>
+              <button type="button" aria-label="关闭" onClick={() => dialog.current?.close()}>
+                <IconClose />
+              </button>
+            </div>
+            {actions.map(({ label, Icon, danger, onClick }) => (
               <button
-                key={action.label}
+                key={label}
                 type="button"
-                className={action.danger ? 'danger' : ''}
+                className={danger ? 'danger' : ''}
                 onClick={() => {
-                  setOpen(false)
-                  action.onClick()
+                  dialog.current?.close()
+                  onClick()
                 }}
               >
-                {action.label}
+                <Icon />
+                {label}
               </button>
             ))}
           </div>
-        </>
+        </dialog>
       )}
     </>
   )
